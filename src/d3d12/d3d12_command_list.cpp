@@ -421,6 +421,12 @@ public:
 
   DrawCallStatus
   PreDraw(bool SkipResourceBinding = false) {
+    /* No pipeline bound (never set, or SetPipelineState(NULL)): D3D12
+     * leaves the draw undefined; drop it rather than encode a draw with
+     * no render pipeline state, which segfaults inside the Metal
+     * driver. */
+    if (!pso_graphics_)
+      return DrawCallStatus::Invalid;
     if (list_current_encoder_type_ != EncoderType::Render) {
 
       auto render = StartCommandListPass<RenderEncoderData>();
