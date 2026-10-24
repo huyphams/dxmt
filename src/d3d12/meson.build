@@ -10,6 +10,7 @@ d3d12_src = [
   'd3d12_fence.cpp',
   'd3d12_heap.cpp',
   'd3d12_occlusion_query.cpp',
+  'd3d12_pipeline_cache.cpp',
   'd3d12_pipeline_compute.cpp',
   'd3d12_pipeline_graphics.cpp',
   'd3d12_query_heap.cpp',
