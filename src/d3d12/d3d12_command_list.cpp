@@ -203,6 +203,8 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
   /* state */
 
   Flags<DirtyState> dirty_state_;
+  /* A ResourceBarrier since the last pass began (or the list's start): the next pass waits for all earlier work. */
+  bool barrier_pending_ = true;
 
   std::array<D3D12_VERTEX_BUFFER_VIEW, D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> vertex_buffers_;
 
@@ -289,7 +291,9 @@ public:
     index_offset = 0;
 
     dirty_state_.clrAll();
+    barrier_pending_ = true;
   }
+
 
   HRESULT
   Initialize(ID3D12CommandAllocator *pAllocator, ID3D12PipelineState *pInitialPipelineState) {
@@ -384,6 +388,8 @@ public:
     if (list_current_encoder_type_ != EncoderType::Null)
       EndCommandListPass();
     auto encoder = allocator_->AllocatePass<EncoderDataType>();
+    encoder->after_barrier = barrier_pending_;
+    barrier_pending_ = false;
     list_current_encoder_type_ = encoder->type;
     if (list_current_encoder_type_ == EncoderType::Render)
       vro_state_.beginEncoder();
@@ -1312,8 +1318,10 @@ public:
   };
 
   void STDMETHODCALLTYPE ResourceBarrier(UINT Count, const D3D12_RESOURCE_BARRIER *barriers) {
-    // TODO: in the initial implementation, we force synchronize everything and ignore barriers (which can be used as
-    // optimization hints later)
+    // Passes split at barriers only: the next pass waits for all earlier work (see EncoderData::after_barrier). A
+    // barrier inside a render or compute pass orders nothing yet.
+    if (Count)
+      barrier_pending_ = true;
   };
 
   void STDMETHODCALLTYPE
@@ -1862,6 +1870,19 @@ public:
     if (sig->CommandType == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH) {
       if (!PreDispatch(sig->UpdateRootArguments))
         return;
+
+      // Changed for VMPal, 2026-12-19: one dispatch alone (the signature sets no root arguments) and no count buffer.
+      // Metal's own indirect dispatch reads D3D12's arguments as they're laid out, with no indirect command buffer to
+      // fill on the GPU first. More commands keep that buffer, which runs them at once: this serial encoder would run
+      // them one after another. Its order is also what shows this dispatch the arguments an earlier one wrote.
+      if (MaxCommandCount == 1 && !pCountBuffer && !sig->UpdateRootArguments && !sig->UpdateVertexBuffers &&
+          !sig->UpdateIndexBuffer) {
+        auto &cmd = allocator_->EncodeComputeCommand<wmtcmd_compute_dispatch_indirect>();
+        cmd.type = WMTComputeCommandDispatchIndirect;
+        cmd.indirect_args_buffer = arg_buffer->buffer->current()->buffer();
+        cmd.indirect_args_offset = ArgBufferOffset;
+        return;
+      }
 
       auto cmd = allocator_->EncodeIndirectComputeCommand(sig, pso_compute_.ptr(), MaxCommandCount);
       cmd->max_count_buffer = CountBufferAddress;

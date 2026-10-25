@@ -25,12 +25,16 @@
 #include "util_win32_compat.h"
 #include "util_env.hpp"
 #include <atomic>
+#include <optional>
 #include "d3d10_1.h"
 #include "d3d11_4.h"
 
 namespace dxmt {
 
-constexpr auto kCommandQueueSize = 32u;
+/* Changed for VMPal, 2026-12-19: was 32. Unreal Engine 5 commits about 40 a frame, so it never got a frame ahead of the
+   GPU, which then waited for the next one's work: frames came unevenly. */
+constexpr auto kCommandQueueSize = 256u;
+constexpr auto kPassesPerCommit = 24u;
 
 const GUID kD3D12CommandQueueDownlevelUUID = {
     0x38a8c5ef, 0x7ccb, 0x4e81, {0x91, 0x4f, 0xa6, 0xe9, 0xd0, 0x72, 0xc4, 0x94}
@@ -41,7 +45,11 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
   D3D12_COMMAND_QUEUE_DESC desc_;
 
   WMT::Reference<WMT::CommandQueue> queue_;
+  /* Every pass waits for the one before (render passes at the fragment stage) and updates this at its end. */
   WMT::Reference<WMT::Fence> fence_;
+  /* Updated by each pass after a barrier, once all earlier work is done; the passes up to the next barrier wait for it
+   * before their vertex work (see EncoderData::after_barrier). */
+  WMT::Reference<WMT::Fence> barrier_fence_;
 
   WMT::Reference<WMT::ComputePipelineState> pso_occlusion_query_resolve_;
 
@@ -89,22 +97,24 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
     }
   };
 
+  /* Changed for VMPal, 2026-12-19: needs mutex_commit_ held, for the whole call that commits. Waiting for a slot before it,
+     two threads could both take the last one, and another thread's work could come between an ExecuteCommandLists' parts. */
   struct CommittingScope {
     MTLD3D12CommandQueueImpl *queue;
-    std::lock_guard<dxmt::mutex> lock;
     uint64_t seq;
     InflightCommandBuffer &inflight;
     WMT::Reference<WMT::Object> pool;
 
     CommittingScope(MTLD3D12CommandQueueImpl *queue) :
         queue(queue),
-        lock(queue->mutex_commit_),
         seq(queue->inflight_cmdbuf_seq_.load(std::memory_order_relaxed)),
         inflight(queue->inflight_cmdbuf_pool_[seq % kCommandQueueSize]),
         pool(WMT::MakeAutoreleasePool()) {
+      queue->inflight_cmdbuf_count_.wait(kCommandQueueSize, std::memory_order_acquire);
       inflight.cmdbuf = queue->queue_.commandBuffer();
     };
 
+    CommittingScope(const CommittingScope &) = delete; // each one commits
     ~CommittingScope() {
       inflight.cmdbuf.commit();
       queue->inflight_cmdbuf_seq_.fetch_add(1, std::memory_order_release);
@@ -113,12 +123,6 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
     }
   };
 
-  CommittingScope
-  StartCommitting() {
-    inflight_cmdbuf_count_.wait(kCommandQueueSize, std::memory_order_acquire);
-    return CommittingScope(this);
-  }
-
 public:
   MTLD3D12CommandQueueImpl(MTLD3D12Device *pDevice) :
       MTLD3D12Pageable<MTLD3D12CommandQueue, IMTLSwapChainFactory>(pDevice),
@@ -126,7 +130,8 @@ public:
 
   ~MTLD3D12CommandQueueImpl() {
     std::lock_guard<dxmt::mutex> lock(mutex_commit_);
-    inflight_cmdbuf_stop_.store(inflight_cmdbuf_seq_.fetch_add(1));
+    inflight_cmdbuf_stop_.store(inflight_cmdbuf_seq_.load()); // before the count: the thread may look right after it
+    inflight_cmdbuf_seq_.fetch_add(1);
     inflight_cmdbuf_seq_.notify_one();
     inflight_cmdbuf_wait_thread_.join();
   }
@@ -144,6 +149,7 @@ public:
     queue_.addResidencySet(device_->GetGlobalResidencySet());
 
     fence_ = metal_device.newFence();
+    barrier_fence_ = metal_device.newFence();
 
     WMT::Reference<WMT::Error> err;
     auto occlusion_query_resolve_function = device_->GetLib().getLibrary().newFunction("cs_occlusion_query_resolve");
@@ -210,8 +216,12 @@ public:
 
   void STDMETHODCALLTYPE
   ExecuteCommandLists(UINT Count, ID3D12CommandList *const *ppCommandLists) {
-    auto scope = StartCommitting();
-    auto &cmdbuf = scope.inflight.cmdbuf;
+    /* A command buffer is committed every kPassesPerCommit passes, so the GPU starts on a long submission's first
+       passes while the rest are encoded: otherwise none of it reached the GPU before all of it was encoded. */
+    std::lock_guard<dxmt::mutex> lock(mutex_commit_);
+    std::optional<CommittingScope> scope;
+    scope.emplace(this);
+    unsigned passes = 0;
     for (unsigned i = 0; i < Count; i++) {
       auto pCommandList = static_cast<MTLD3D12GraphicsCommandList *>(ppCommandLists[i]);
       WMT::Reference<WMT::Buffer> visibility_buffer;
@@ -224,6 +234,14 @@ public:
       }
       EncoderData *current = pCommandList->entry;
       while (current) {
+        if (passes == kPassesPerCommit) {
+          scope.reset();
+          scope.emplace(this);
+          passes = 0;
+        }
+        auto &cmdbuf = scope->inflight.cmdbuf;
+        if (current->type != EncoderType::Null)
+          passes++;
         switch (current->type) {
         case EncoderType::Null:
           break;
@@ -261,6 +279,8 @@ public:
             encoder.setLabel(WMT::String::string("ClearPass", WMTUTF8StringEncoding));
             encoder.waitForFence(fence_, WMTRenderStageFragment);
             encoder.updateFence(fence_, WMTRenderStageFragment);
+            if (current->after_barrier)
+              encoder.updateFence(barrier_fence_, WMTRenderStageFragment);
             encoder.endEncoding();
           }
           break;
@@ -316,7 +336,8 @@ public:
             if (data->use_visibility_result)
               render_pass_info.visibility_buffer = visibility_buffer;
           }
-          if (data->cmd_prepass_tail->type != WMTComputeCommandNop) {
+          bool has_prepass = data->cmd_prepass_tail->type != WMTComputeCommandNop;
+          if (has_prepass) {
             auto encoder = cmdbuf.computeCommandEncoder(false);
             encoder.waitForFence(fence_);
             encoder.encodeCommands(&data->cmd_prepass_head);
@@ -324,9 +345,17 @@ public:
             encoder.endEncoding();
           }
           auto encoder = cmdbuf.renderCommandEncoder(render_pass_info);
-          encoder.waitForFence(fence_, WMTRenderStageVertex | WMTRenderStageObject | WMTRenderStageMesh);
+          // A prepass (ExecuteIndirect's commands) writes what the pass reads: it waits for everything.
+          if (data->after_barrier || has_prepass) {
+            encoder.waitForFence(fence_, WMTRenderStageVertex | WMTRenderStageObject | WMTRenderStageMesh);
+          } else {
+            encoder.waitForFence(barrier_fence_, WMTRenderStageVertex | WMTRenderStageObject | WMTRenderStageMesh);
+            encoder.waitForFence(fence_, WMTRenderStageFragment);
+          }
           encoder.encodeCommands(&data->cmd_head);
           encoder.updateFence(fence_, WMTRenderStageFragment);
+          if (data->after_barrier)
+            encoder.updateFence(barrier_fence_, WMTRenderStageVertex);
           encoder.endEncoding();
           break;
         }
@@ -336,6 +365,8 @@ public:
           encoder.waitForFence(fence_);
           encoder.encodeCommands(&data->cmd_head);
           encoder.updateFence(fence_);
+          if (data->after_barrier)
+            encoder.updateFence(barrier_fence_);
           encoder.endEncoding();
           break;
         }
@@ -345,6 +376,8 @@ public:
           encoder.waitForFence(fence_);
           encoder.encodeCommands(&data->cmd_head);
           encoder.updateFence(fence_);
+          if (data->after_barrier)
+            encoder.updateFence(barrier_fence_);
           encoder.endEncoding();
           break;
         }
@@ -362,6 +395,8 @@ public:
           encoder.waitForFence(fence_, WMTRenderStageFragment);
           encoder.setLabel(WMT::String::string("ResolvePass", WMTUTF8StringEncoding));
           encoder.updateFence(fence_, WMTRenderStageFragment);
+          if (data->after_barrier)
+            encoder.updateFence(barrier_fence_, WMTRenderStageFragment);
           encoder.endEncoding();
 
           break;
@@ -401,14 +436,17 @@ public:
           }
 
           encoder.updateFence(fence_);
+          if (data->after_barrier)
+            encoder.updateFence(barrier_fence_);
           encoder.endEncoding();
           break;
         }
         }
         current = current->next;
       }
+      // In the last command buffer the list reached: it completes after the earlier ones that used it.
       if (visibility_buffer)
-        scope.inflight.visibility_buffers.push_back(std::move(visibility_buffer));
+        scope->inflight.visibility_buffers.push_back(std::move(visibility_buffer));
     }
   };
 
@@ -420,7 +458,8 @@ public:
 
   HRESULT STDMETHODCALLTYPE
   Signal(ID3D12Fence *pFence, UINT64 Value) {
-    auto scope = StartCommitting();
+    std::lock_guard<dxmt::mutex> lock(mutex_commit_);
+    CommittingScope scope(this);
     auto &cmdbuf = scope.inflight.cmdbuf;
     static_cast<MTLD3D12Fence *>(pFence)->fence->signal(cmdbuf, Value);
     return S_OK;
@@ -428,7 +467,8 @@ public:
 
   HRESULT STDMETHODCALLTYPE
   Wait(ID3D12Fence *pFence, UINT64 Value) {
-    auto scope = StartCommitting();
+    std::lock_guard<dxmt::mutex> lock(mutex_commit_);
+    CommittingScope scope(this);
     auto &cmdbuf = scope.inflight.cmdbuf;
     static_cast<MTLD3D12Fence *>(pFence)->fence->wait(cmdbuf, Value);
     return S_OK;
@@ -463,7 +503,8 @@ public:
 
   HRESULT
   Present(Presenter *presenter, ID3D12Resource *backbuffer, HANDLE hLantecyWaitable, double after) {
-    auto scope = StartCommitting();
+    std::lock_guard<dxmt::mutex> lock(mutex_commit_);
+    CommittingScope scope(this);
     auto &cmdbuf = scope.inflight.cmdbuf;
 
     auto g = reinterpret_cast<MTLD3D12Resource *>(backbuffer);
