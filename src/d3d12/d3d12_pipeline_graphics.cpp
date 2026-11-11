@@ -460,7 +460,11 @@ public:
     }
 
     info.raster_sample_count = pDesc->SampleDesc.Count;
-    info.support_indirect_command_buffers = true;
+    /* Metal takes a mesh pipeline (geometry shaders, tessellation) in an indirect command buffer only from Apple GPU
+       family 9 (M3), and its validation aborts on M1 and M2 ("Use of mesh shader pipelines in indirect command buffers
+       is not supported by this device"). There, ExecuteIndirect unrolls them instead (mesh_icb_supported). */
+    info.support_indirect_command_buffers =
+        std::is_same_v<RenderPipelineInfo, WMTRenderPipelineInfo> || device_->mesh_icb_supported;
 
     info.alpha_to_coverage_enabled = pDesc->BlendState.AlphaToCoverageEnable && !ref_ps.PixelShader.HasCoverageOutput;
 
