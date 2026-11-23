@@ -65,6 +65,14 @@ public:
     format_inspector_.Inspect(GetMTLDevice());
   }
 
+  /* Changed for VMPal: the queue outlives this object, and its encoding
+   * thread may still be running commands that point at this device's
+   * pipelines and state objects, which go with it. Let all of them finish
+   * first (VMPal issue 106). */
+  ~MTLD3D11DeviceImpl() {
+    context_->WaitUntilGPUIdle();
+  }
+
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid,
                                            void **ppvObject) override {
     return container_->QueryInterface(riid, ppvObject);
