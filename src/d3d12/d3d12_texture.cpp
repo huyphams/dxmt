@@ -27,6 +27,37 @@
 
 namespace dxmt {
 
+/* Changed for VMPal, 2026-12-20: Neptune's guest driver sets this bit of a texture's flags, which Direct3D 12 doesn't
+ * use, when it was made without castable formats (CreateCommittedResource3, CreatePlacedResource2): its description
+ * can't say so. Older drivers drop the list and say nothing. */
+constexpr UINT kNoCastableFormats = 0x20000000;
+
+/* Metal compresses a texture only without PixelFormatView, which only a view with other components (their number, size
+ * or order) needs: never one within a typeless family. Must depend on nothing but the description: it decides the
+ * texture's size, which the app asks for first (GetResourceAllocationInfo). */
+static bool
+NeedsPixelFormatView(const D3D12_RESOURCE_DESC &Desc, const MTL_DXGI_FORMAT_DESC &Format, WMTTextureUsage Usage) {
+  if (!(Desc.Flags & kNoCastableFormats))
+    return true;
+  /* Never compressed, or the same with it. */
+  if ((Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) ||
+      (Format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER)))
+    return true;
+  if (Usage & WMTTextureUsageShaderAtomic)
+    return true;
+  /* Read and written at once, as if uncompressed. */
+  if (Desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER))
+    return true;
+  /* R32_UINT, R32_SINT and R32_FLOAT unordered access views. */
+  if ((Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && (Format.Flag & MTL_DXGI_FORMAT_TYPELESS) &&
+      Format.BytesPerTexel == 4)
+    return true;
+  /* CopyTextureRegion reinterprets R32_UINT and R32_SINT as R9G9B9E5_SHAREDEXP and back with a blit, and integer clears
+   * write that as R32Uint. */
+  return Format.PixelFormat == WMTPixelFormatR32Uint || Format.PixelFormat == WMTPixelFormatR32Sint ||
+         Format.PixelFormat == WMTPixelFormatRGB9E5Float;
+}
+
 HRESULT
 PopulateWMTTextureInfo(WMT::Device Device, WMTTextureInfo &InfoOut, const D3D12_RESOURCE_DESC &Desc) {
   MTL_DXGI_FORMAT_DESC Format;
@@ -109,7 +140,7 @@ PopulateWMTTextureInfo(WMT::Device Device, WMTTextureInfo &InfoOut, const D3D12_
   if (Desc.MipLevels)
     InfoOut.mipmap_level_count = std::min<uint32_t>(InfoOut.mipmap_level_count, Desc.MipLevels);
 
-  WMTTextureUsage Usage = WMTTextureUsagePixelFormatView;
+  WMTTextureUsage Usage = WMTTextureUsageUnknown;
   if (Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
     Usage |= WMTTextureUsageRenderTarget;
   if (Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
@@ -122,6 +153,8 @@ PopulateWMTTextureInfo(WMT::Device Device, WMTTextureInfo &InfoOut, const D3D12_
   }
   if (!(Desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
     Usage |= WMTTextureUsageShaderRead;
+  if (NeedsPixelFormatView(Desc, Format, Usage))
+    Usage |= WMTTextureUsagePixelFormatView;
   InfoOut.usage = Usage;
 
   // TODO: decide storage mode
@@ -146,6 +179,7 @@ PopulateWMTTextureInfo(WMT::Device Device, WMTTextureInfo &InfoOut, const D3D12_
       WMTTextureInfo info_one_slice = InfoOut;
       info_one_slice.mipmap_level_count = 1;
       info_one_slice.array_length = 1;
+      info_one_slice.usage = info_one_slice.usage | WMTTextureUsagePixelFormatView; // without compression's own data
       auto size_and_align = Device.heapTextureSizeAndAlign(info_one_slice);
       // Applications can create smaller aligned resources when the estimated size of the most-detailed mip level is a
       // total of the larger alignment restriction or less.
@@ -210,6 +244,7 @@ public:
     HRESULT hr = PopulateWMTTextureInfo(device_->GetMTLDevice(), texture_info, desc_);
     if (FAILED(hr))
       return hr;
+    desc_.Flags = D3D12_RESOURCE_FLAGS(desc_.Flags & ~kNoCastableFormats); // GetDesc's
 
     if (!desc_.MipLevels)
       desc_.MipLevels = texture_info.mipmap_level_count;

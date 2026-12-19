@@ -111,6 +111,7 @@ AllocateShmTexture(
   WMTTextureInfo linear_info = info;
   linear_info.mach_port = 0;
   linear_info.options = WMTResourceHazardTrackingModeUntracked;
+  linear_info.usage = linear_info.usage | WMTTextureUsagePixelFormatView; // never compressed, so it costs nothing
   /* Never readonly: another process writes it. */
   Flags<TextureAllocationFlag> flags;
   flags.set(TextureAllocationFlag::Shared);

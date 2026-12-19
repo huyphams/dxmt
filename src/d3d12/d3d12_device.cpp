@@ -1444,10 +1444,14 @@ public:
         if (requested_alignment == D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT)
           requested_alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
         resource_info.Alignment = std::max(resource_info.Alignment, requested_alignment);
-        /* A multisampled texture's small alignment (64 KB) holds only within 4 MB, as on any GPU. */
-        if (desc->SampleDesc.Count > 1 && resource_info.Alignment < D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT &&
-            align(resource_info.SizeInBytes, resource_info.Alignment) > D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT)
-          resource_info.Alignment = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
+        /* A multisampled texture's small alignment (64 KB) holds only within 4 MB, as on any GPU, not counting what Metal
+           adds to compress it. */
+        if (desc->SampleDesc.Count > 1 && resource_info.Alignment < D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT) {
+          texture_info.usage = texture_info.usage | WMTTextureUsagePixelFormatView;
+          if (align(GetMTLDevice().heapTextureSizeAndAlign(texture_info).size, resource_info.Alignment) >
+              D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT)
+            resource_info.Alignment = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
+        }
       }
 
       resource_info.SizeInBytes = align(resource_info.SizeInBytes, resource_info.Alignment);

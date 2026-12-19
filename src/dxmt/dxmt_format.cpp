@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #define APPEND_CAP(format, caps) textureCapabilities[format] = textureCapabilities[format] | caps;
 
@@ -1298,6 +1299,20 @@ MTLGetTexelSize(WMTPixelFormat format) {
   }
   return 0;
 };
+
+static float
+UnpackUnsignedFloat(uint32_t bits, int mantissa_bits) {
+  const uint32_t mantissa = bits & ((1u << mantissa_bits) - 1), exponent = (bits >> mantissa_bits) & 31;
+  if (exponent == 31)
+    return mantissa ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+  return exponent ? std::ldexp(float((1u << mantissa_bits) | mantissa), int(exponent) - 15 - mantissa_bits)
+                  : std::ldexp(float(mantissa), -14 - mantissa_bits);
+}
+
+std::array<float, 4>
+UnpackRG11B10Float(const std::array<uint32_t, 4> &bits) {
+  return {UnpackUnsignedFloat(bits[0], 6), UnpackUnsignedFloat(bits[1], 6), UnpackUnsignedFloat(bits[2], 5), 1.0f};
+}
 
 WMTPixelFormat
 MTLGetUnsignedIntegerFormat(WMTPixelFormat format) {
