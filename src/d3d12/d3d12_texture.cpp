@@ -32,9 +32,8 @@ namespace dxmt {
  * can't say so. Older drivers drop the list and say nothing. */
 constexpr UINT kNoCastableFormats = 0x20000000;
 
-/* Metal compresses a texture only without PixelFormatView, which only a view with other components (their number, size
- * or order) needs: never one within a typeless family. Must depend on nothing but the description: it decides the
- * texture's size, which the app asks for first (GetResourceAllocationInfo). */
+/* Metal can compress a texture without PixelFormatView. GetResourceAllocationInfo and creation must agree on
+ * its size, so decide from the description before the app makes any views. */
 static bool
 NeedsPixelFormatView(const D3D12_RESOURCE_DESC &Desc, const MTL_DXGI_FORMAT_DESC &Format, WMTTextureUsage Usage) {
   if (!(Desc.Flags & kNoCastableFormats))
@@ -48,9 +47,13 @@ NeedsPixelFormatView(const D3D12_RESOURCE_DESC &Desc, const MTL_DXGI_FORMAT_DESC
   /* Read and written at once, as if uncompressed. */
   if (Desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER))
     return true;
-  /* R32_UINT, R32_SINT and R32_FLOAT unordered access views. */
-  if ((Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && (Format.Flag & MTL_DXGI_FORMAT_TYPELESS) &&
-      Format.BytesPerTexel == 4)
+  /* Even without a cast list, typeless textures can have views such as RGBA8Uint over RGBA8Unorm. */
+  if (Format.Flag & MTL_DXGI_FORMAT_TYPELESS)
+    return true;
+  /* ClearUnorderedAccessViewUint writes raw bits through an unsigned view, including R32Uint for RG11B10Float.
+   * Converting the clear to floats loses NaN payloads. */
+  if ((Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
+      MTLGetUnsignedIntegerFormat(Format.PixelFormat) != Format.PixelFormat)
     return true;
   /* CopyTextureRegion reinterprets R32_UINT and R32_SINT as R9G9B9E5_SHAREDEXP and back with a blit, and integer clears
    * write that as R32Uint. */

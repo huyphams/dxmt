@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Metal.hpp"
-#include <array>
 #include <map>
 
 namespace dxmt {
@@ -116,9 +115,6 @@ int32_t MTLQueryDXGIFormat(WMT::Device device, uint32_t format, MTL_DXGI_FORMAT_
 uint32_t MTLGetTexelSize(WMTPixelFormat format);
 
 WMTPixelFormat MTLGetUnsignedIntegerFormat(WMTPixelFormat format);
-
-/* The floats whose R11G11B10_FLOAT channels have these bits. Only a NaN's payload is lost. */
-std::array<float, 4> UnpackRG11B10Float(const std::array<uint32_t, 4> &bits);
 
 bool IsUnorm8RenderTargetFormat(WMTPixelFormat format);
 

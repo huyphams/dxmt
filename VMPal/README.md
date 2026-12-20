@@ -50,6 +50,7 @@ VMPal's changes:
 - `d3d11: let a device's work finish before its pipelines go`
 - `d3d11: join the pipeline cache's compile workers before its pipelines go`
 - `d3d12: let Metal compress textures made without castable formats`
+- `d3d12: keep typeless textures' views and the bits of integer clears`, after this README
 
 The last commit before this README, `VMPal: directx-native 7258be1, which DXMT links (Apache 2.0)`, puts the subproject
 DXMT's `subprojects/directx-native.wrap` pins in the tree, so a build needs no network.

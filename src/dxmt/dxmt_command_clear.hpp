@@ -80,15 +80,11 @@ public:
   void
   begin(const std::array<uint32_t, 4> &color, Texture *texture, TextureViewKey view) {
 
-    auto view_format = texture->pixelFormat(view);
-    /* Changed for VMPal, 2026-12-20: its R32Uint view needs PixelFormatView, which a compressed texture doesn't have. */
-    if (view_format == WMTPixelFormatRG11B10Float && !(texture->usage() & WMTTextureUsagePixelFormatView))
-      return begin(UnpackRG11B10Float(color), texture, view);
-
     clearing_texture_ = texture;
     clearing_view_ = view;
     ctx_.startComputePass();
 
+    auto view_format = texture->pixelFormat(view);
     auto uint_format = MTLGetUnsignedIntegerFormat(view_format);
     if (view_format == WMTPixelFormatRG11B10Float || view_format == WMTPixelFormatRGB9E5Float) {
       uint_format = WMTPixelFormatR32Uint;
