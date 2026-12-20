@@ -135,7 +135,7 @@ public:
       return E_INVALIDARG;
 
     /* The app's type and flags are advisory: what placed resources are checked against. A custom heap the guest
-     * maps is CPU-visible memory on this UMA device. */
+     * maps is CPU-visible memory, in pool L0 whatever the adapter. */
     desc_ = {};
     desc_.SizeInBytes = size;
     desc_.Properties.Type = type;

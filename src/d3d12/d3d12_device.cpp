@@ -67,7 +67,12 @@ class MTLD3D12DeviceImpl : public MTLD3D12Object<ComObject<MTLD3D12Device>> {
 
   Com<IMTLDXGIAdapter> adapter_;
 
+#ifdef DXMT_NATIVE
+  /* An embedder's guest can't reach a texture's memory, as an adapter that says UMA promises: this one is discrete. */
+  bool advertise_numa_ = true;
+#else
   bool advertise_numa_ = false;
+#endif
 
   dxmt::mutex residency_lock_;
   WMT::Reference<WMT::ResidencySet> residency_set_;
