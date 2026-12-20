@@ -211,6 +211,9 @@ public:
       return ComputeShader;
     }
 
+    if (!cs.Function)
+      return this;
+
     WMTComputePipelineInfo info;
     WMT::InitializeComputePipelineInfo(info);
 

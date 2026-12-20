@@ -1,4 +1,6 @@
 #include "d3d11_pipeline_cache.hpp"
+#include "DXBCParser/BlobContainer.h"
+#include "DXBCParser/d3d12tokenizedprogramformat.hpp"
 #include "airconv_public.h"
 #include "d3d11_device.hpp"
 #include "d3d11_shader.hpp"
@@ -214,6 +216,21 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
 
   std::unordered_map<ManagedShader, std::unique_ptr<MTLCompiledComputePipeline>> pipelines_cs_;
   dxmt::mutex mutex_cs_;
+  MTLCompiledComputePipeline *warming_cs_ = nullptr;
+
+  static bool IsComputeDXBC(const void *code, uint32_t size) {
+    using namespace microsoft;
+    CDXBCParser parser;
+    if (parser.ReadDXBC(code, size) != S_OK ||
+        parser.FindNextMatchingBlob(DXBC_DXIL) != DXBC_BLOB_NOT_FOUND)
+      return false;
+    const auto index = parser.FindNextMatchingBlob(DXBC_GenericShaderEx);
+    uint32_t token;
+    if (index == DXBC_BLOB_NOT_FOUND || parser.GetBlobSize(index) < sizeof(token))
+      return false;
+    std::memcpy(&token, parser.GetBlob(index), sizeof(token));
+    return DECODE_D3D10_SB_TOKENIZED_PROGRAM_TYPE(token) == D3D11_SB_COMPUTE_SHADER;
+  }
 
   /* Changed for VMPal: last, so it joins its workers before the pipelines
    * and shaders they compile go (VMPal issue 106). */
@@ -316,8 +333,16 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
     if (!managed_shader) {
       return E_FAIL;
     }
+    if (!ppShader)
+      return S_FALSE;
     *ppShader =
         ref(new TShaderBase<ID3D11ComputeShader>(device, managed_shader));
+    // Compute PSOs have no draw-state permutations. Allow just one speculative compile per device.
+    if (IsComputeDXBC(pBytecode, BytecodeLength)) {
+      std::lock_guard<dxmt::mutex> lock(mutex_cs_);
+      if ((!warming_cs_ || warming_cs_->GetIsDone()) && !pipelines_cs_.contains(managed_shader))
+        warming_cs_ = FindOrCreateComputePipeline(managed_shader);
+    }
     return S_OK;
   }
 
@@ -434,19 +459,19 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
 
   void GetComputePipeline(MTL_COMPUTE_PIPELINE_DESC *pDesc,
                                   MTLCompiledComputePipeline **ppPipeline) override {
-   std::lock_guard<dxmt::mutex> lock(mutex_cs_);
+    std::lock_guard<dxmt::mutex> lock(mutex_cs_);
+    *ppPipeline = FindOrCreateComputePipeline(pDesc->ComputeShader);
+  }
 
-    if (auto iter = pipelines_cs_.find(pDesc->ComputeShader); iter != pipelines_cs_.end()) {
-      *ppPipeline = iter->second.get();
-      return;
-    }
-    auto [iter, inserted] = pipelines_cs_.insert({pDesc->ComputeShader, CreateComputePipeline(device, pDesc->ComputeShader)});
-    if (!inserted) {
-      D3D11_ASSERT(0 && "duplicated compute pipeline");
-    } else {
-      scheduler_.submit(iter->second.get());
-    }
-    *ppPipeline = iter->second.get();
+  MTLCompiledComputePipeline *FindOrCreateComputePipeline(ManagedShader shader) {
+    auto iter = pipelines_cs_.find(shader);
+    if (iter != pipelines_cs_.end())
+      return iter->second.get();
+    auto pipeline = CreateComputePipeline(device, shader);
+    auto *result = pipeline.get();
+    pipelines_cs_.emplace(shader, std::move(pipeline));
+    scheduler_.submit(result);
+    return result;
   }
 
 public:
