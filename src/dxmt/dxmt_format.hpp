@@ -112,6 +112,14 @@ struct MTL_DXGI_FORMAT_DESC {
 
 int32_t MTLQueryDXGIFormat(WMT::Device device, uint32_t format, MTL_DXGI_FORMAT_DESC &description);
 
+/* Changed for VMPal, 2026-12-20: Metal aborts the process on a linear (buffer-backed) texture of any other format. */
+inline bool
+IsLinearTextureFormat(const MTL_DXGI_FORMAT_DESC &format) {
+  return format.PixelFormat != WMTPixelFormatInvalid && format.BytesPerTexel &&
+         !(format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER)) &&
+         format.PixelFormat != WMTPixelFormatBGRG422 && format.PixelFormat != WMTPixelFormatGBGR422;
+}
+
 uint32_t MTLGetTexelSize(WMTPixelFormat format);
 
 WMTPixelFormat MTLGetUnsignedIntegerFormat(WMTPixelFormat format);

@@ -30,15 +30,16 @@ AllocateShmLinearTexture2D(
       (finalDesc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE)) {
     ERR("shm texture: unsupported layout (mips=", finalDesc.MipLevels, " array=", finalDesc.ArraySize,
         " samples=", finalDesc.SampleDesc.Count, ")");
-    return E_FAIL;
+    return DXGI_ERROR_UNSUPPORTED;
   }
 
   MTL_DXGI_FORMAT_DESC format_desc;
   if (FAILED(MTLQueryDXGIFormat(pDevice->GetMTLDevice(), finalDesc.Format, format_desc)) ||
-      format_desc.PixelFormat == WMTPixelFormatInvalid || format_desc.BytesPerTexel == 0 ||
-      (format_desc.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER))) {
+      !IsLinearTextureFormat(format_desc) ||
+      /* R32 and R16 typeless are color formats until this makes them depth */
+      (finalDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL)) {
     ERR("shm texture: format ", finalDesc.Format, " cannot back a linear texture");
-    return E_FAIL;
+    return DXGI_ERROR_UNSUPPORTED;
   }
 
   uint64_t stride, logical_size;

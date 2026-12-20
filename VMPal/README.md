@@ -53,6 +53,7 @@ VMPal's changes:
 - `d3d12: keep typeless textures' views and the bits of integer clears`, after this README
 - `native, d3d12: tell an embedder's guest the adapter is discrete`, after this README
 - `d3d11: start a compute pipeline at shader creation`, after this README
+- `native: keep a shared texture that can't be exported`, after this README
 
 The last commit before this README, `VMPal: directx-native 7258be1, which DXMT links (Apache 2.0)`, puts the subproject
 DXMT's `subprojects/directx-native.wrap` pins in the tree, so a build needs no network.

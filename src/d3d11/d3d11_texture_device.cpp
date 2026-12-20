@@ -437,38 +437,42 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
       ERR("DeviceTexture: NT-handle sharing not supported natively");
       return E_FAIL;
     }
-    if constexpr (!std::is_same_v<typename tag::DESC1, D3D11_TEXTURE2D_DESC1>) {
-      ERR("DeviceTexture: only Texture2D can be shared natively");
-      return E_FAIL;
-    } else {
+    /* Changed for VMPal, 2026-12-20: what one linear plane can't hold (mips,
+     * slices, BC and depth formats, 1D and 3D) becomes the process's own
+     * texture, and only its GetSharedHandle fails.  Neptune's clients learn
+     * just from that; refused here, the texture was missing in the program
+     * that had made it, too. */
+    if constexpr (std::is_same_v<typename tag::DESC1, D3D11_TEXTURE2D_DESC1>) {
       Rc<Texture> shm_texture;
       Rc<TextureAllocation> shm_allocation;
       shm_texture_pod pod;
       HRESULT hr = AllocateShmLinearTexture2D(
           pDevice, finalDesc, info, -1, 0, 0, 0, shm_texture, shm_allocation, pod
       );
-      if (FAILED(hr))
-        return hr;
-      texture = std::move(shm_texture);
-      /* Changed for VMPal, 2026-10-01: keep shared textures away from the
-       * resource initializer. A fresh shm object reads as zero, and initial
-       * data can be copied straight into the mapping. The initializer's GPU
-       * clear was seen landing after a new texture's first writes and wiping
-       * them: the opaque texel DirectComposition keeps at (0,0) of each atlas
-       * came out transparent, and DWM drew text batched against it blank. */
-      if (pInitialData) {
-        const D3D11_SUBRESOURCE_DATA &data = pInitialData[0];
-        auto dst = reinterpret_cast<uint8_t *>(shm_allocation->mappedMemory);
-        auto src = reinterpret_cast<const uint8_t *>(data.pSysMem);
-        size_t row_bytes = std::min<size_t>((size_t)finalDesc.Width * format_desc.BytesPerTexel, data.SysMemPitch);
-        for (unsigned row = 0; dst && src && row < finalDesc.Height; row++)
-          memcpy(dst + row * pod.planes[0].pitch, src + (size_t)row * data.SysMemPitch, row_bytes);
+      if (hr != DXGI_ERROR_UNSUPPORTED) {
+        if (FAILED(hr))
+          return hr;
+        texture = std::move(shm_texture);
+        /* Changed for VMPal, 2026-10-01: keep shared textures away from the
+         * resource initializer. A fresh shm object reads as zero, and initial
+         * data can be copied straight into the mapping. The initializer's GPU
+         * clear was seen landing after a new texture's first writes and wiping
+         * them: the opaque texel DirectComposition keeps at (0,0) of each atlas
+         * came out transparent, and DWM drew text batched against it blank. */
+        if (pInitialData) {
+          const D3D11_SUBRESOURCE_DATA &data = pInitialData[0];
+          auto dst = reinterpret_cast<uint8_t *>(shm_allocation->mappedMemory);
+          auto src = reinterpret_cast<const uint8_t *>(data.pSysMem);
+          size_t row_bytes = std::min<size_t>((size_t)finalDesc.Width * format_desc.BytesPerTexel, data.SysMemPitch);
+          for (unsigned row = 0; dst && src && row < finalDesc.Height; row++)
+            memcpy(dst + row * pod.planes[0].pitch, src + (size_t)row * data.SysMemPitch, row_bytes);
+        }
+        texture->rename(std::move(shm_allocation));
+        *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
+            ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pod, pDevice))
+        );
+        return S_OK;
       }
-      texture->rename(std::move(shm_allocation));
-      *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
-          ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pod, pDevice))
-      );
-      return S_OK;
     }
   }
 #else

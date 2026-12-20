@@ -25,10 +25,11 @@ IsShareableTexture(WMT::Device device, const D3D12_RESOURCE_DESC &desc) {
       desc.SampleDesc.Count > 1 || desc.Layout == D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE ||
       desc.Layout == D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE)
     return false;
+  /* R32 and R16 typeless are color formats until this makes them depth */
+  if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+    return false;
   MTL_DXGI_FORMAT_DESC format;
-  return SUCCEEDED(MTLQueryDXGIFormat(device, desc.Format, format)) && format.PixelFormat != WMTPixelFormatInvalid &&
-         format.BytesPerTexel &&
-         !(format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER));
+  return SUCCEEDED(MTLQueryDXGIFormat(device, desc.Format, format)) && IsLinearTextureFormat(format);
 }
 
 HRESULT
